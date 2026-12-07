@@ -1,164 +1,130 @@
-//! SigmaOS-systemd-notifications — CLI over the persistent notifications store.
+//! SigmaOS-systemd-notifications — sd_notify CLI.
 //!
 //! Commands:
-//!   notifications add <id> <name> [kind] [detail]
-//!   notifications list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
+//!   parse <text>        parse a notification datagram
+//!   build <kind>        build a notification (ready|status|watchdog|stop|error)
+//!   send <kind> [text] send to $NOTIFY_SOCKET
+//!   socket              show resolved notify socket
+//!   listen              receive datagrams on SIGMAOS_NOTIFY_RECV_SOCKET (test)
 //!
-//! Store location: `--store PATH`, `$SIGMAOS_SYSTEMD_NOTIFICATIONS_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/systemd-notifications.db`.
+//! Env: SIGMAOS_NOTIFY_SOCKET overrides NOTIFY_SOCKET.
 
-use std::path::PathBuf;
+use std::os::unix::net::UnixDatagram;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use systemd_notifications::{Event, Notifications, SystemdNotifications};
+use systemd_notifications::{is_abstract, notify_socket, send_notification, Notification};
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("sigmaos-systemd-notifications: {msg}");
-    ExitCode::FAILURE
+    ExitCode::from(1)
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-systemd-notifications [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 notifications add <id> <name> [kind] [detail]\n\
-         \x20 notifications list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
-    );
-    std::process::exit(2);
+fn usage() -> ExitCode {
+    eprintln!("usage: sigmaos-systemd-notifications <parse|build|send|socket|listen> ...");
+    ExitCode::from(2)
 }
 
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_SYSTEMD_NOTIFICATIONS_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/systemd-notifications.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/systemd-notifications.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("systemd-notifications.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
+fn build(kind: &str, text: Option<&str>) -> Option<Notification> {
+    match kind {
+        "ready" => Some(Notification::ready()),
+        "status" => Some(Notification::status(text.unwrap_or(""))),
+        "watchdog" => Some(Notification::watchdog_ping()),
+        "watchdog-usec" => Some(Notification {
+            watchdog_usec: text.and_then(|t| t.parse().ok()),
+            ..Default::default()
+        }),
+        "stop" => Some(Notification {
+            stopping: true,
+            ..Default::default()
+        }),
+        "error" => {
+            let mut it = text.unwrap_or("").splitn(2, ':');
+            let errno: i32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+            let desc = it.next().unwrap_or("error");
+            Some(Notification::error(errno, desc))
         }
+        _ => None,
     }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
-    }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
+    let Some(cmd) = args.first() else {
+        return usage();
     };
-    let mut store = match SystemdNotifications::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "notifications" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_notifications(Notifications {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+    match cmd.as_str() {
+        "parse" => {
+            let text = args.get(1).cloned().unwrap_or_default();
+            let n = Notification::parse(&text);
+            println!("{n:#?}");
+            ExitCode::SUCCESS
+        }
+        "build" => {
+            let Some(kind) = args.get(1).map(String::as_str) else {
+                return usage();
+            };
+            let text = args.get(2).map(String::as_str);
+            match build(kind, text) {
+                Some(n) => {
+                    println!("{}", n.to_datagram());
+                    ExitCode::SUCCESS
                 }
+                None => fail(format!("unknown kind: {kind}")),
             }
-            Some("list") => {
-                for it in store.notificationss() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
+        }
+        "send" => {
+            let Some(kind) = args.get(1).map(String::as_str) else {
+                return usage();
+            };
+            let text = args.get(2).map(String::as_str);
+            let Some(n) = build(kind, text) else {
+                return fail(format!("unknown kind: {kind}"));
+            };
+            match send_notification(&n) {
+                Ok(()) => {
+                    println!("sent {}", n.to_datagram().lines().next().unwrap_or(""));
+                    ExitCode::SUCCESS
                 }
+                Err(e) => fail(e),
             }
-            _ => usage(),
+        }
+        "socket" => match notify_socket() {
+            Some(p) => {
+                println!(
+                    "{}{}",
+                    p.display(),
+                    if is_abstract(&p) { " (abstract)" } else { "" }
+                );
+                ExitCode::SUCCESS
+            }
+            None => fail("NOTIFY_SOCKET not set"),
         },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+        "listen" => {
+            let sock = match std::env::var("SIGMAOS_NOTIFY_RECV_SOCKET") {
+                Ok(s) => s,
+                Err(_) => "/tmp/sigmaos-notify-test.sock".into(),
+            };
+            let _ = std::fs::remove_file(&sock);
+            let rx = match UnixDatagram::bind(&sock) {
+                Ok(s) => s,
+                Err(e) => return fail(e),
+            };
+            rx.set_read_timeout(Some(Duration::from_secs(5))).ok();
+            let mut buf = [0u8; 8192];
+            match rx.recv(&mut buf) {
+                Ok(n) => {
+                    let msg = String::from_utf8_lossy(&buf[..n]);
+                    println!("{msg}");
+                    println!("---\n{:#?}", Notification::parse(&msg));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&sock);
+                    fail(e)
                 }
             }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("notificationss: {}", store.notifications_count());
-            println!("events: {}", store.event_count());
         }
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }
