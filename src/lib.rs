@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn specifier_expansion() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             std::env::set_var("SIGMAOS_NOTIFY_SOCKET", "%t/systemd/notify");
             std::env::set_var("XDG_RUNTIME_DIR", "/run/user/1000");
@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn send_to_filesystem_socket() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("sdnotify-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock_path = dir.join("notify.sock");
