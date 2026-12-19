@@ -1,10 +1,12 @@
-// Integration test for SigmaOS-systemd-notifications
-// Verifies the crate builds and links as a dependency.
-#![allow(unused_imports)]
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![forbid(unsafe_code)]
 
-use systemd_notifications as _;
+use std::path::Path;
+use systemd_notifications::is_abstract;
 
 #[test]
-fn crate_links_and_runs() {
-    assert_eq!(2 + 2, 4);
+fn is_abstract_distinguishes_at_prefix_sockets() {
+    // Arrange & Act & Assert
+    assert!(is_abstract(Path::new("@sigmaos-notify")));
+    assert!(!is_abstract(Path::new("/run/systemd/notify")));
 }
