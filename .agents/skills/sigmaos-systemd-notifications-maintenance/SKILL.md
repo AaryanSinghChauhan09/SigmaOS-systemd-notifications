@@ -1,6 +1,6 @@
 ---
 name: sigmaos-systemd-notifications-maintenance
-description: Maintain SigmaOS-systemd-notifications (system): systemd notifications
+description: "Maintain SigmaOS-systemd-notifications (system): systemd notifications"
 ---
 
 # SigmaOS-systemd-notifications Maintenance & Parity Skill
