@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![cfg_attr(not(test), forbid(unsafe_code))]
 //! SigmaOS-systemd-notifications: sd_notify(3) protocol implementation.
 //!
 //! - `NOTIFY_SOCKET` env parsing (`@`-prefixed abstract socket vs path,
