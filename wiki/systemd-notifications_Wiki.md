@@ -4,7 +4,7 @@ systemd notifications
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-systemd-notifications`
 - **Maturity:** Implemented
 - **Language:** rust
 
