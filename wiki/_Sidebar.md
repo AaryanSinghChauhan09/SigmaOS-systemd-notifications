@@ -1,6 +1,7 @@
 ## SigmaOS-systemd-notifications
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-systemd-notifications — Development Plan
 - [Regression-matrix](Regression-matrix.md) — SigmaOS-SigmaOS-systemd-notifications — Regression Matrix
 - [SIGMAOS-SYSTEMD-NOTIFICATIONS_Wiki](SIGMAOS-SYSTEMD-NOTIFICATIONS_Wiki.md) — SigmaOS-SigmaOS-systemd-notifications Component Wiki
 - [systemd-notifications_Wiki](systemd-notifications_Wiki.md) — SigmaOS-systemd-notifications Component Wiki
